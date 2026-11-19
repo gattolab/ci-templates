@@ -9,11 +9,8 @@ on:
       gitops_repository:
         type: string
         required: false
-      gitops_app_id:
-        type: string
-        required: false
     secrets:
-      gitops_app_private_key:
+      gitops_pat:
         required: false
 
 permissions:
@@ -101,36 +98,22 @@ jobs:
           fi
       - name: Validate GitOps settings
         if: steps.source.outputs.current == 'true'
-        id: settings
         env:
           APP_NAME: ${{ inputs.app_name }}
           GITOPS_REPOSITORY: ${{ inputs.gitops_repository }}
-          GITOPS_APP_ID: ${{ inputs.gitops_app_id }}
-          GITOPS_APP_PRIVATE_KEY: ${{ secrets.gitops_app_private_key }}
+          GITOPS_PAT: ${{ secrets.gitops_pat }}
         run: |
           set -euo pipefail
           if [[ ! "$APP_NAME" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ || ${#APP_NAME} -gt 59 \
             || ! "$GITOPS_REPOSITORY" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ \
-            || ! "$GITOPS_APP_ID" =~ ^[0-9]+$ || -z "$GITOPS_APP_PRIVATE_KEY" ]]; then
-            echo "::error::Configure a valid app name, GITOPS_REPOSITORY, GITOPS_APP_ID, and GITOPS_APP_PRIVATE_KEY."
+            || -z "$GITOPS_PAT" ]]; then
+            echo "::error::Configure a valid app name, GITOPS_REPOSITORY, and GITOPS_PAT."
             exit 1
           fi
-          echo "owner=${GITOPS_REPOSITORY%/*}" >> "$GITHUB_OUTPUT"
-          echo "repository=${GITOPS_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
       - uses: imranismail/setup-kustomize@v3
         if: steps.source.outputs.current == 'true'
         with:
           kustomize-version: 5.4.3
-      - name: Create a GitOps repository token
-        if: steps.source.outputs.current == 'true'
-        id: gitops_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ inputs.gitops_app_id }}
-          private-key: ${{ secrets.gitops_app_private_key }}
-          owner: ${{ steps.settings.outputs.owner }}
-          repositories: ${{ steps.settings.outputs.repository }}
-          permission-contents: write
       - name: Check out the GitOps repository
         if: steps.source.outputs.current == 'true'
         uses: actions/checkout@v4
@@ -138,7 +121,7 @@ jobs:
           repository: ${{ inputs.gitops_repository }}
           ref: main
           fetch-depth: 0
-          token: ${{ steps.gitops_token.outputs.token }}
+          token: ${{ secrets.gitops_pat }}
           path: gitops-repo
       - name: Update the development image
         if: steps.source.outputs.current == 'true'
