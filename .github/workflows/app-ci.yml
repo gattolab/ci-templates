@@ -14,6 +14,11 @@ on:
         type: string
         required: false
         default: '["ubuntu-latest"]'
+      platforms:
+        description: Image platforms, e.g. linux/amd64,linux/arm64. Non-native platforms are emulated and slow.
+        type: string
+        required: false
+        default: linux/amd64
     secrets:
       gitops_pat:
         required: false
@@ -59,6 +64,7 @@ jobs:
           SOURCE_REPOSITORY: ${{ github.repository }}
         run: echo "name=ghcr.io/${SOURCE_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: inputs.platforms != 'linux/amd64'
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -71,7 +77,9 @@ jobs:
         with:
           context: .
           push: true
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms }}
+          cache-from: type=gha,scope=${{ inputs.app_name }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.app_name }}
           tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
       - name: Test the published image
