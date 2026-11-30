@@ -9,6 +9,11 @@ on:
       gitops_repository:
         type: string
         required: false
+      runner:
+        description: JSON array of runner labels, e.g. '["self-hosted","Linux","X64"]'.
+        type: string
+        required: false
+        default: '["ubuntu-latest"]'
     secrets:
       gitops_pat:
         required: false
@@ -18,7 +23,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner) }}
     permissions:
       contents: read
     steps:
@@ -39,7 +44,7 @@ jobs:
   publish:
     needs: verify
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner) }}
     permissions:
       contents: read
       packages: write
@@ -78,7 +83,7 @@ jobs:
   update_dev:
     needs: publish
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runner) }}
     permissions:
       contents: read
     steps:
