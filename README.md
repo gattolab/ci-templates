@@ -8,5 +8,8 @@ The caller must contain a `Dockerfile` and a
 
 The workflow tests pull requests. On `main`, it publishes and tests a GHCR image,
 then uses the provided token in a separate job to update that application's
-development overlay in the GitOps repository. See the parent demo README for
+`environment` overlay (default `dev`) in the GitOps repository. With
+`promotion: pull_request`, it pushes `deploy/<app>-<environment>` and opens a
+pull request instead of committing to `main`; the token then also needs
+pull-request write access. See the parent demo README for
 setup, repository permissions, and security considerations.

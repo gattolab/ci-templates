@@ -24,6 +24,16 @@ on:
         type: string
         required: false
         default: ''
+      environment:
+        description: GitOps overlay to update (apps/<app_name>/overlays/<environment>).
+        type: string
+        required: false
+        default: dev
+      promotion:
+        description: commit pushes to the GitOps main branch; pull_request opens a PR from deploy/<app>-<environment> for review.
+        type: string
+        required: false
+        default: commit
     secrets:
       gitops_pat:
         required: false
@@ -104,7 +114,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: bash scripts/smoke-test.sh "$IMAGE@$DIGEST"
 
-  update_dev:
+  update_gitops:
     needs: publish
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ fromJSON(inputs.runner) }}
@@ -131,12 +141,16 @@ jobs:
           APP_NAME: ${{ inputs.app_name }}
           GITOPS_REPOSITORY: ${{ inputs.gitops_repository }}
           GITOPS_PAT: ${{ secrets.gitops_pat }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          PROMOTION: ${{ inputs.promotion }}
         run: |
           set -euo pipefail
           if [[ ! "$APP_NAME" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ || ${#APP_NAME} -gt 59 \
             || ! "$GITOPS_REPOSITORY" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ \
+            || ! "$ENVIRONMENT" =~ ^[a-z0-9]+$ \
+            || ! "$PROMOTION" =~ ^(commit|pull_request)$ \
             || -z "$GITOPS_PAT" ]]; then
-            echo "::error::Configure a valid app name, GITOPS_REPOSITORY, and GITOPS_PAT."
+            echo "::error::Configure a valid app name, environment, promotion, GITOPS_REPOSITORY, and GITOPS_PAT."
             exit 1
           fi
       - uses: imranismail/setup-kustomize@53f941b41dca13ed61874bbc6b4b6e1562877530 # v3
@@ -152,10 +166,48 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.gitops_pat }}
           path: gitops-repo
-      - name: Update the development image
+      - name: Update the ${{ inputs.environment }} image
+        id: update
         if: steps.source.outputs.current == 'true'
         env:
           APP_NAME: ${{ inputs.app_name }}
+          ENVIRONMENT: ${{ inputs.environment }}
           IMAGE: ${{ needs.publish.outputs.image }}
           DIGEST: ${{ needs.publish.outputs.digest }}
-        run: bash gitops-repo/scripts/update-image.sh "$APP_NAME" "$IMAGE" "$DIGEST" "$GITHUB_SHA"
+          GITOPS_BRANCH: ${{ inputs.promotion == 'pull_request' && format('deploy/{0}-{1}', inputs.app_name, inputs.environment) || '' }}
+        run: |
+          set -euo pipefail
+          output="$(bash gitops-repo/scripts/update-image.sh "$APP_NAME" "$IMAGE" "$DIGEST" "$GITHUB_SHA" "$ENVIRONMENT")"
+          echo "$output"
+          if [[ -n "$GITOPS_BRANCH" ]] && ! grep -Fq "already recorded" <<< "$output"; then
+            echo "branch=$GITOPS_BRANCH" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Open the promotion pull request
+        if: steps.update.outputs.branch != ''
+        env:
+          GITOPS_PAT: ${{ secrets.gitops_pat }}
+          GITOPS_REPOSITORY: ${{ inputs.gitops_repository }}
+          BRANCH: ${{ steps.update.outputs.branch }}
+          APP_NAME: ${{ inputs.app_name }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        run: |
+          set -euo pipefail
+          title="deploy($APP_NAME/$ENVIRONMENT): ${GITHUB_SHA:0:12}"
+          body="Updates apps/$APP_NAME/overlays/$ENVIRONMENT to the image built from $SOURCE_URL. Sync $APP_NAME-$ENVIRONMENT in Argo CD after merging."
+          payload="$(printf '{"title":"%s","head":"%s","base":"main","body":"%s"}' "$title" "$BRANCH" "$body")"
+          status="$(curl --silent --show-error --output response.json --write-out '%{http_code}' \
+            --request POST \
+            --header "Authorization: Bearer $GITOPS_PAT" \
+            --header "Accept: application/vnd.github+json" \
+            --data "$payload" \
+            "$GITHUB_API_URL/repos/$GITOPS_REPOSITORY/pulls")"
+          if [[ "$status" == "201" ]]; then
+            grep -o '"html_url": *"[^"]*/pull/[0-9]*"' response.json | head -1
+          elif [[ "$status" == "422" ]] && grep -q "already exists" response.json; then
+            echo "The open pull request from $BRANCH now has this build."
+          else
+            echo "::error::Could not open the pull request (HTTP $status)."
+            cat response.json >&2
+            exit 1
+          fi
